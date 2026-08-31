@@ -1,0 +1,9 @@
+CompileFlags:
+  Add:
+    - -std=c11
+    - -Isrc
+    - -Wall
+    - -Wextra
+    - -Wpedantic
+  Remove:
+    - -ffreestanding

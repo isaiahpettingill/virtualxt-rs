@@ -1,0 +1,21 @@
+when:
+  event: [push, pull_request]
+  branch: [develop, edge, release]
+
+steps:
+  - name: build
+    pull: true
+    image: phix1/virtualxt:latest
+    commands: |
+      CIRCLEHOME=/opt/circle bash tools/package/rpi/package-rpi.sh
+
+  - name: deploy
+    pull: true
+    image: phix1/virtualxt:latest
+    when:
+      event: [push]
+      branch: [edge, release]
+    environment:
+      BUTLER_API_KEY:
+        from_secret: BUTLER_API_KEY
+    commands: bash tools/package/itch/push-rpi.sh

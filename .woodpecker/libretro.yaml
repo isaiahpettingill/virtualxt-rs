@@ -1,0 +1,174 @@
+when:
+  event: [push, pull_request]
+  branch: [develop, edge, release]
+
+steps:
+  - name: build
+    image: phix1/virtualxt:latest
+    #pull: true
+    commands: |
+      bash <<'EOF'
+      set -euo pipefail
+
+      ROOT_DIR=${CI_WORKSPACE:-$PWD}
+      TOOLS_DIR="$ROOT_DIR/.ci-tools"
+      DIST_DIR="$ROOT_DIR/dist/libretro"
+      ZIG_VERSION=$${ZIG_VERSION:-0.13.0}
+      NDK_VERSION=$${NDK_VERSION:-r27c}
+      ZIG_TARGETS="x86_64-windows-gnu x86_64-linux-gnu aarch64-linux-gnu arm-linux-gnueabi x86_64-macos-none aarch64-macos-none"
+      NDK_TARGETS="aarch64-linux-android armv7a-linux-androideabi x86_64-linux-android"
+      WASM_TARGET=wasm32-emscripten
+
+      log() {
+          printf '%s\n' "$*"
+      }
+
+      ensure_zig() {
+          local zig_dir archive unpacked
+
+          zig_dir="$TOOLS_DIR/zig"
+          if [ -x "$zig_dir/zig" ]; then
+              ZIG_BIN="$zig_dir/zig"
+              return
+          fi
+
+          mkdir -p "$TOOLS_DIR"
+          archive="$TOOLS_DIR/zig-linux-x86_64-$${ZIG_VERSION}.tar.xz"
+          unpacked="$TOOLS_DIR/zig-linux-x86_64-$${ZIG_VERSION}"
+
+          if [ ! -f "$archive" ]; then
+              log "Downloading Zig $${ZIG_VERSION}"
+              curl -L -o "$archive" "https://ziglang.org/download/$${ZIG_VERSION}/zig-linux-x86_64-$${ZIG_VERSION}.tar.xz"
+          fi
+
+          rm -rf "$zig_dir" "$unpacked"
+          tar -xf "$archive" -C "$TOOLS_DIR"
+          mv "$unpacked" "$zig_dir"
+          ZIG_BIN="$zig_dir/zig"
+      }
+
+      ensure_ndk() {
+          local archive
+
+          NDK_DIR="$TOOLS_DIR/android-ndk-$${NDK_VERSION}"
+          NDK_BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if [ -x "$NDK_BIN/llvm-ar" ]; then
+              return
+          fi
+
+          mkdir -p "$TOOLS_DIR"
+          archive="$TOOLS_DIR/android-ndk-$${NDK_VERSION}-linux.zip"
+
+          if [ ! -f "$archive" ]; then
+              log "Downloading Android NDK $${NDK_VERSION}"
+              curl -L -o "$archive" "https://dl.google.com/android/repository/android-ndk-$${NDK_VERSION}-linux.zip"
+          fi
+
+          rm -rf "$NDK_DIR"
+          unzip -q -o "$archive" -d "$TOOLS_DIR"
+      }
+
+      source_emsdk() {
+          if [ ! -f /opt/emsdk/emsdk_env.sh ]; then
+              log "Missing /opt/emsdk/emsdk_env.sh"
+              exit 1
+          fi
+
+          set +u
+          . /opt/emsdk/emsdk_env.sh >/dev/null
+          set -u
+      }
+
+      build_native() {
+          local target build_cc build_ar dest_name link_mode
+
+          target=$1
+          build_cc=$2
+          build_ar=$3
+          dest_name=$4
+          link_mode=$5
+
+          log "Building $${target}"
+          mkdir -p "$DIST_DIR/$target"
+          rm -f "$DIST_DIR/$target"/virtualxt_libretro.*
+          make -C "$ROOT_DIR" clean
+          make -C "$ROOT_DIR" \
+              "CC=$build_cc" \
+              "AR=$build_ar" \
+              "LIBRETRO_OUT=$DIST_DIR/$target/$dest_name" \
+              "LIBRETRO_LINK_MODE=$link_mode" \
+              release
+      }
+
+      build_zig_targets() {
+          local target dest_name link_mode
+
+          ensure_zig
+
+          for target in $ZIG_TARGETS; do
+              case "$target" in
+                  *windows*)
+                      dest_name=virtualxt_libretro.dll
+                      link_mode=-shared
+                      ;;
+                  *macos*)
+                      dest_name=virtualxt_libretro.dylib
+                      link_mode=-dynamiclib
+                      ;;
+                  *)
+                      dest_name=virtualxt_libretro.so
+                      link_mode=-shared
+                      ;;
+              esac
+
+              build_native "$target" "$ZIG_BIN cc -target $target" "$ZIG_BIN ar" "$dest_name" "$link_mode"
+          done
+      }
+
+      build_ndk_targets() {
+          local target
+
+          ensure_ndk
+
+          for target in $NDK_TARGETS; do
+              build_native "$target" "$NDK_BIN/$${target}21-clang" "$NDK_BIN/llvm-ar" virtualxt_libretro.so -shared
+          done
+      }
+
+      build_wasm_target() {
+          log "Building $${WASM_TARGET}"
+          mkdir -p "$DIST_DIR/$WASM_TARGET"
+          rm -f "$DIST_DIR/$WASM_TARGET"/virtualxt_libretro.*
+          source_emsdk
+          make -C "$ROOT_DIR" clean
+          make -C "$ROOT_DIR" \
+              CC=emcc \
+              AR=emar \
+              "LIBRETRO_OBJECT_OUT=$DIST_DIR/$WASM_TARGET/virtualxt_libretro.o" \
+              object
+          emcc -O2 -sSIDE_MODULE=1 -sERROR_ON_UNDEFINED_SYMBOLS=0 \
+              -o "$DIST_DIR/$WASM_TARGET/virtualxt_libretro.wasm" \
+              "$DIST_DIR/$WASM_TARGET/virtualxt_libretro.o"
+          rm -f "$DIST_DIR/$WASM_TARGET/virtualxt_libretro.o"
+      }
+
+      rm -rf "$DIST_DIR"
+      mkdir -p "$DIST_DIR"
+      build_zig_targets
+      build_ndk_targets
+      build_wasm_target
+      EOF
+
+  - name: package
+    image: phix1/virtualxt:latest
+    commands: bash tools/package/itch/package-libretro.sh
+
+  - name: deploy
+    image: phix1/virtualxt:latest
+    when:
+      event: [push]
+      branch: [edge, release]
+    environment:
+      BUTLER_API_KEY:
+        from_secret: BUTLER_API_KEY
+    commands: bash tools/package/itch/push-libretro.sh

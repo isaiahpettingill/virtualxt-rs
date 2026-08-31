@@ -1,0 +1,10 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "virtualxt": {
+      "type": "local",
+      "command": ["node", "tools/mcp/build/server.js"],
+      "enabled": true
+    }
+  }
+}

@@ -1,0 +1,17 @@
+when:
+    event: [push, pull_request]
+    branch: [develop, edge, release]
+
+steps:
+  - name: testdata
+    image: phix1/virtualxt:latest
+    environment:
+      TESTDATA_CACHE: /opt/testdata-cache
+    commands: make testdata
+
+  - name: tests
+    image: phix1/virtualxt:latest
+    commands: |
+      make test-modules
+      make test-cpu-8088
+      make test-cpu-v20

@@ -1,0 +1,124 @@
+     1                                  ; Copyright (c) 2019-2026 Andreas T Jonsson <mail@andreasjonsson.se>. All rights reserved.
+     2                                  ;
+     3                                  ; Redistribution and use in source and binary forms, with or without
+     4                                  ; modification, are permitted provided that the following conditions are met:
+     5                                  ;
+     6                                  ; 1. Redistributions of source code must retain the above copyright notice,
+     7                                  ;    this list of conditions and the following disclaimer.
+     8                                  ;
+     9                                  ; THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS ``AS IS''
+    10                                  ; AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+    11                                  ; IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+    12                                  ; DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS AND CONTRIBUTORS BE LIABLE
+    13                                  ; FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+    14                                  ; DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+    15                                  ; SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    16                                  ; CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+    17                                  ; OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    18                                  ; OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+    19
+    20                                  cpu 8086
+    21                                  org 0
+    22
+    23 00000000 55                      db 0x55             ; The BIOS...
+    24 00000001 AA                      db 0xAA             ; Signature!
+    25 00000002 04                      db 0x4              ; We're a 2k ROM(4*512 bytes)
+    26 00000003 EB00                    jmp short init
+    27
+    28                                  init:
+    29 00000005 9C                          pushf
+    30 00000006 FA                          cli         ; We don't want to be interrupted now!
+    31
+    32 00000007 E83900                      call install_handlers
+    33
+    34 0000000A 9D                          popf
+    35 0000000B CB                          retf
+    36
+    37                                  int_13_handler:
+    38 0000000C E6B1                        out 0xB1, al
+    39
+    40                                  .poll:
+    41 0000000E E4B1                        in al, 0xB1
+    42 00000010 A880                        test al, 0x80
+    43 00000012 75FA                        jnz .poll
+    44
+    45 00000014 53                          push bx
+    46 00000015 E4B2                        in al, 0xB2
+    47 00000017 88C3                        mov bl, al
+    48 00000019 E4B3                        in al, 0xB3
+    49 0000001B 88C4                        mov ah, al
+    50 0000001D 88D8                        mov al, bl
+    51 0000001F 5B                          pop bx
+    52
+    53 00000020 50                          push ax
+    54 00000021 9C                          pushf
+    55 00000022 58                          pop ax
+    56 00000023 55                          push bp
+    57 00000024 89E5                        mov bp, sp
+    58 00000026 894608                      mov [bp+8], ax
+    59 00000029 5D                          pop bp
+    60
+    61 0000002A 58                          pop ax
+    62
+    63 0000002B CF                          iret
+    64
+    65                                  int_19_handler:
+    66 0000002C 55                          push bp
+    67 0000002D 89E5                        mov bp, sp
+    68 0000002F C746040000                  mov word [bp+4], 0
+    69 00000034 C74602007C                  mov word [bp+2], 0x7C00
+    70 00000039 5D                          pop bp
+    71
+    72 0000003A E6B0                        out 0xB0, al
+    73
+    74                                  .poll:
+    75 0000003C E4B1                        in al, 0xB1
+    76 0000003E A880                        test al, 0x80
+    77 00000040 75FA                        jnz .poll
+    78
+    79 00000042 CF                          iret
+    80
+    81                                  install_handlers:
+    82 00000043 1E                          push ds
+    83 00000044 50                          push ax
+    84
+    85 00000045 B80000                      mov ax,0
+    86 00000048 8ED8                        mov ds,ax   ; Point DS to the IVT
+    87
+    88                                      ; Set up our own vectors!
+    89 0000004A C7064C00[0C00]              mov word [INT_13_OFFSET], int_13_handler
+    90 00000050 8C0E4E00                    mov [INT_13_OFFSET+2], cs
+    91
+    92 00000054 C7066400[2C00]              mov word [INT_19_OFFSET], int_19_handler
+    93 0000005A 8C0E6600                    mov [INT_19_OFFSET+2], cs
+    94
+    95                                      ; Update equipment word to reflect virtual floppy controller.
+    96 0000005E B84000                      mov ax, 0x40 		; BDA
+    97 00000061 8ED8                        mov ds, ax
+    98 00000063 3EA11000                    mov ax, [ds:0x10]	; Read equipment word.
+    99 00000067 253EFF                  	and ax, 0xFF3E 		; Clear floppy bits (bit 0, bits 6-7), preserve rest.
+   100 0000006A 83C801                  	or ax, 0x0001 		; 1 floppy drive present (count=00 in bits 6-7).
+   101 0000006D 3EA31000                	mov [ds:0x10], ax	; Write new equipment word.
+   102
+   103 00000071 58                          pop ax
+   104 00000072 1F                          pop ds
+   105 00000073 C3                          ret
+   106
+   107                                  ;;;;;;;;;;;;;;;;;; Data ;;;;;;;;;;;;;;;;;;
+   108
+   109                                  INT_13_OFFSET  equ 0x4C
+   110                                  INT_19_OFFSET  equ 0x64
+   111
+   112 00000074 56585458202D205669-     db 'VXTX - VirtualXT BIOS Extensions', 0xA
+   112 0000007D 727475616C58542042-
+   112 00000086 494F5320457874656E-
+   112 0000008F 73696F6E730A
+   113 00000095 5468697320776F726B-     db 'This work is licensed under the zlib license.', 0
+   113 0000009E 206973206C6963656E-
+   113 000000A7 73656420756E646572-
+   113 000000B0 20746865207A6C6962-
+   113 000000B9 206C6963656E73652E-
+   113 000000C2 00
+   114
+   115 000000C3 00<rep 73Ch>            times 0x7FF-($-$$) db 0
+   116 000007FF 00                      checksum db 0
