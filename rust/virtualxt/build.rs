@@ -38,6 +38,15 @@ fn main() {
     build.include(root.join("src"));
     build.include(root.join("src/frontend/generated"));
     build.warnings(false);
+    build.define("VXT_CONTEXT_THREADS", None);
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("src/vxt/context.h").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("src/vxt/cpu_internal.h").display()
+    );
     // The core uses C11 features such as _Alignas. MSVC's C compiler does not
     // implement those features, while clang is available on Windows and can
     // still link against the MSVC Rust target.

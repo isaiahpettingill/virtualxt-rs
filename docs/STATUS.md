@@ -76,10 +76,20 @@
 
 - Raspberry Pi 3B+ package is ready for hardware testing.
 - HostFS file dates show as 00/00/1980 because VFS stat returns size only.
-- The underlying emulator core is singleton state; only one Rust `Machine` may
-  be active at a time and it is intentionally not `Send` or `Sync`.
+- Each Rust `Machine` owns CPU, device, bus, and frontend state. Independent
+  machines may interleave on one thread or run on parallel threads. Machines
+  remain non-Send/non-Sync because host callbacks may own thread-local state.
+- Legacy C calls use a default context; explicit contexts use caller-owned aligned
+  storage and scoped selection. Restore selection before releasing storage.
 
 ## Recent Changes
+
+- Added isolated machine contexts and scoped Rust raw-FFI access.
+- Added interleaved and parallel machine isolation tests (including 256 KiB
+  thread stacks). Rust tests, all 119 module tests, and all 635 CPU MOO files
+  (315 Intel 8088, 320 NEC V20) pass.
+- Only the selected-context pointer uses TLS; arenas are separately allocated.
+  Legacy C builds retain a non-concurrent default context without requiring TLS.
 
 - Added a standalone C core API and the `rust/virtualxt` safe wrapper.
 - Expanded `virtualxt::ffi` with raw bus, peripheral, CPU, frontend, module,

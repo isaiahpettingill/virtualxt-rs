@@ -19,6 +19,7 @@
 
 #include "vxt/peripheral.h"
 #include "vxt/frontend.h"
+#include "vxt/context.h"
 #include "utils/utils.h"
 
 #if __STDC_HOSTED__
@@ -27,7 +28,7 @@
 
 // ── File-loader state ───────────────────────────────────────────────────
 
-static vxt_file_loader_t file_loader = {0};
+#define file_loader (vxt_context_current()->p_file_loader)
 
 void vxt_set_file_loader(const vxt_file_loader_t *loader) {
     if (loader)
@@ -47,7 +48,7 @@ void vxt_release_file(const uint8_t *data) {
 
 // ── Logging state ───────────────────────────────────────────────────────
 
-static vxt_log_func_t log_func = NULL;
+#define log_func (vxt_context_current()->p_log_func)
 
 void vxt_set_log_func(vxt_log_func_t func) {
     log_func = func;
@@ -74,7 +75,7 @@ void vxt_log(vxt_log_level_t level, const char *fmt, ...) {
 
 // ── Video configuration state ───────────────────────────────────────────
 
-static vxt_video_config_t video_config = {0};
+#define video_config (vxt_context_current()->p_video_config)
 
 void vxt_set_video_config(const vxt_video_config_t *cfg) {
     if (cfg)
@@ -87,7 +88,7 @@ const vxt_video_config_t *vxt_get_video_config(void) {
 
 // ── Input state callback ────────────────────────────────────────────────
 
-static vxt_input_state_fn input_state_cb = NULL;
+#define input_state_cb (vxt_context_current()->p_input_state_cb)
 
 void vxt_set_input_state_callback(vxt_input_state_fn cb) {
     input_state_cb = cb;
@@ -103,8 +104,8 @@ vxt_input_state_fn vxt_get_input_state_callback(void) {
 #define VXT_PERIPHERAL_ARENA_SIZE (8 * 1024 * 1024)
 #endif
 
-static _Alignas(16) uint8_t peripheral_arena[VXT_PERIPHERAL_ARENA_SIZE];
-static size_t peripheral_arena_offset = 0;
+#define peripheral_arena (vxt_context_current()->arena)
+#define peripheral_arena_offset (vxt_context_current()->p_peripheral_arena_offset)
 
 void *vxt_allocate_peripheral(size_t size) {
     size_t aligned = (peripheral_arena_offset + 15) & ~(size_t)15;
@@ -126,28 +127,10 @@ void vxt_peripheral_zero_state(vxt_peripheral_t *p, size_t struct_size) {
 
 // ── File-static state (singleton) ───────────────────────────────────────
 
-static struct {
-    vxt_peripheral_t *peripherals[VXT_MAX_PERIPHERALS];
-    const char       *inst_names[VXT_MAX_PERIPHERALS];
-    int               count;
+#define pm (vxt_context_current()->manager)
 
-    uint8_t memory_map[0x10000]; // 16-byte pages, 1 MB
-    uint8_t io_map[0x10000];     // per-port, 64K ports
-
-    vxt_peripheral_t *pic;
-
-    struct {
-        double       interval; // in seconds
-        unsigned int ticks;    // accumulated cycles
-        int          pidx;     // owning peripheral index
-    } timers[VXT_MAX_TIMERS];
-    int timer_count;
-
-    unsigned int cpu_frequency;
-} pm = {0};
-
-static vxt_debug_event_hook_t debug_event_hook = NULL;
-static void *debug_event_userdata = NULL;
+#define debug_event_hook (vxt_context_current()->p_debug_event_hook)
+#define debug_event_userdata (vxt_context_current()->p_debug_event_userdata)
 
 // ── Registration ────────────────────────────────────────────────────────
 

@@ -26,9 +26,7 @@ static uint16_t validate_flags(uint16_t flags);
 
 // ── File-static state (singleton) ───────────────────────────────────────
 
-vxt_registers_t   registers   = {0};
-cpu_instruction_t instruction = {0};
-cpu_state_t       cpu_state   = {0};
+// CPU state belongs to the currently selected machine context.
 
 // ── Segment helpers ─────────────────────────────────────────────────────
 

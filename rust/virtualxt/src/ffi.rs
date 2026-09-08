@@ -96,6 +96,10 @@ pub struct Registers {
 }
 
 extern "C" {
+    pub fn vxt_core_context_size() -> usize;
+    pub fn vxt_core_context_alignment() -> usize;
+    pub fn vxt_core_context_init(storage: *mut c_void);
+    pub fn vxt_core_context_enter(context: *mut c_void) -> *mut c_void;
     pub fn vxt_core_create(config: *const CoreConfig) -> bool;
     pub fn vxt_core_destroy();
     pub fn vxt_core_reset() -> bool;

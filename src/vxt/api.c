@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: 0BSD
 
 #include "vxt/api.h"
+#include "vxt/context.h"
 
 #include "modules/chipset/ppi.h"
 #include "modules/cga/cga.h"
@@ -23,12 +24,12 @@
 #include "../frontend/generated/vxtbios_bin.h"
 #include "../frontend/generated/vxtx_bin.h"
 
-static bool core_created = false;
-static unsigned int core_video_width = 640;
-static unsigned int core_video_height = 200;
-static uint64_t core_cycle_remainder = 0;
-static vxt_video_type_t core_video_type = VXT_VIDEO_CGA;
-static vxt_core_file_api_t core_file_api = {0};
+#define core_created (vxt_context_current()->a_core_created)
+#define core_video_width (vxt_context_current()->a_core_video_width)
+#define core_video_height (vxt_context_current()->a_core_video_height)
+#define core_cycle_remainder (vxt_context_current()->a_core_cycle_remainder)
+#define core_video_type (vxt_context_current()->a_core_video_type)
+#define core_file_api (vxt_context_current()->a_core_file_api)
 
 static void core_modeset(unsigned int width, unsigned int height) {
     core_video_width = width;
@@ -330,4 +331,24 @@ int16_t vxt_core_generate_audio_sample(void) {
 
 bool vxt_core_configure(const char *section, const char *key, const char *value) {
     return core_created && vxt_machine_configure(section, key, value);
+}
+
+// Caller-owned storage keeps the core usable without a heap in bare-metal hosts.
+// Legacy C frontends share one default; explicit contexts are independently owned.
+// Keep only the selection pointer in TLS, not an 8 MiB arena on every host thread.
+static vxt_context_t default_context;
+VXT_CONTEXT_TLS vxt_context_t *vxt_active_context = NULL;
+vxt_context_t *vxt_context_default(void) { return &default_context; }
+size_t vxt_core_context_size(void) { return sizeof(vxt_context_t); }
+size_t vxt_core_context_alignment(void) { return _Alignof(vxt_context_t); }
+void vxt_core_context_init(void *storage) {
+    utils_memset(storage, 0, sizeof(vxt_context_t));
+    vxt_context_t *context = (vxt_context_t *)storage;
+    context->a_core_video_width = 640;
+    context->a_core_video_height = 200;
+}
+void *vxt_core_context_enter(void *context) {
+    vxt_context_t *previous = vxt_active_context;
+    vxt_active_context = (vxt_context_t *)context;
+    return previous;
 }

@@ -69,8 +69,17 @@ typedef struct {
 } vxt_core_config_t;
 
 // Create and initialize a standard Turbo PC/XT machine. The framebuffer must
-// contain at least VXT_CORE_MAX_PIXELS XRGB8888 pixels. The machine API is a
-// singleton, matching the underlying emulator core.
+// contain at least VXT_CORE_MAX_PIXELS XRGB8888 pixels. Calls operate on the
+// selected context. A default context preserves the legacy frontend API.
+// Allocate aligned caller-owned storage, initialize it, then select it before
+// using the C API. Enter returns the previous context; restore it after calls.
+// NULL selects the process-wide legacy default (not safe for concurrent use).
+// Never use one context concurrently or free
+// storage before destroying its machine and restoring the previous selection.
+size_t vxt_core_context_size(void);
+size_t vxt_core_context_alignment(void);
+void vxt_core_context_init(void *storage);
+void *vxt_core_context_enter(void *context);
 bool vxt_core_create(const vxt_core_config_t *config);
 void vxt_core_destroy(void);
 bool vxt_core_reset(void);

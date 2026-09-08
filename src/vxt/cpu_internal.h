@@ -41,7 +41,7 @@ typedef void (*exec_fn)(void);
 
 // ── Shared state (defined in cpu.c) ─────────────────────────────────────
 
-extern vxt_registers_t registers;
+
 
 // Per-instruction decode state.
 typedef struct {
@@ -70,7 +70,7 @@ typedef struct {
     int      reg_seg;   // Decoded segment register target (SEG_*).
 } cpu_instruction_t;
 
-extern cpu_instruction_t instruction;
+
 
 // Persistent CPU state across instructions.
 typedef struct {
@@ -93,7 +93,10 @@ typedef struct {
     unsigned pq_len;
 } cpu_state_t;
 
-extern cpu_state_t cpu_state;
+#include "vxt/context.h"
+#define registers (vxt_context_current()->regs)
+#define instruction (vxt_context_current()->decode)
+#define cpu_state (vxt_context_current()->execution)
 
 // ── Parity table (defined in cpu.c) ────────────────────────────────────
 

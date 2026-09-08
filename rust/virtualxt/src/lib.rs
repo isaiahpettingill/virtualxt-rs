@@ -148,13 +148,48 @@ impl From<ffi::Step> for Step {
     }
 }
 
+struct Context {
+    storage: std::ptr::NonNull<u8>,
+    layout: std::alloc::Layout,
+}
+impl Context {
+    fn new() -> Self {
+        let layout = unsafe {
+            std::alloc::Layout::from_size_align(
+                ffi::vxt_core_context_size(),
+                ffi::vxt_core_context_alignment(),
+            )
+            .unwrap()
+        };
+        let storage = std::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) })
+            .unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
+        unsafe { ffi::vxt_core_context_init(storage.as_ptr().cast()) };
+        Self { storage, layout }
+    }
+    fn enter(&self) -> SelectedContext {
+        SelectedContext(unsafe { ffi::vxt_core_context_enter(self.storage.as_ptr().cast()) })
+    }
+}
+impl Drop for Context {
+    fn drop(&mut self) {
+        unsafe { std::alloc::dealloc(self.storage.as_ptr(), self.layout) };
+    }
+}
+struct SelectedContext(*mut c_void);
+impl Drop for SelectedContext {
+    fn drop(&mut self) {
+        unsafe { ffi::vxt_core_context_enter(self.0) };
+    }
+}
+
 /// A running VirtualXT machine.
 pub struct Machine<'a> {
+    context: Context,
     framebuffer: *mut u32,
     framebuffer_len: usize,
     _framebuffer: PhantomData<&'a mut [u32]>,
-    // The C core is a process-wide singleton, so a Machine cannot be moved to
-    // another thread or shared concurrently.
+    // Peripheral callbacks may own thread-local host state. Each Machine stays
+    // on its creating thread; independently created machines can run in parallel.
     _not_send_or_sync: PhantomData<Rc<()>>,
 }
 
@@ -191,12 +226,15 @@ impl<'a> Machine<'a> {
             file_api: &file_api,
         };
 
+        let context = Context::new();
+        let _selected = context.enter();
         let created = unsafe { ffi::vxt_core_create(&c_config) };
         if !created {
             return Err(Error::MachineUnavailable);
         }
 
         Ok(Self {
+            context,
             framebuffer: ptr,
             framebuffer_len: len,
             _framebuffer: PhantomData,
@@ -205,20 +243,24 @@ impl<'a> Machine<'a> {
     }
 
     pub fn reset(&mut self) -> bool {
+        let _selected = self.context.enter();
         unsafe { ffi::vxt_core_reset() }
     }
 
     pub fn run_cycles(&mut self, cycles: u32) -> Step {
+        let _selected = self.context.enter();
         unsafe { ffi::vxt_core_run_cycles(cycles).into() }
     }
 
     pub fn run_for(&mut self, duration: Duration) -> Step {
+        let _selected = self.context.enter();
         let micros = duration.as_micros().min(u64::MAX as u128) as u64;
         unsafe { ffi::vxt_core_run_for(micros).into() }
     }
 
     /// Return the current native video dimensions and an XRGB8888 pixel slice.
     pub fn framebuffer(&self) -> (&[u32], usize, usize) {
+        let _selected = self.context.enter();
         let width = unsafe { ffi::vxt_core_video_width() as usize };
         let height = unsafe { ffi::vxt_core_video_height() as usize };
         let pixels = width.saturating_mul(height).min(self.framebuffer_len);
@@ -227,6 +269,7 @@ impl<'a> Machine<'a> {
     }
 
     pub fn push_key(&mut self, scancode: u8, pressed: bool) -> bool {
+        let _selected = self.context.enter();
         let code = if pressed {
             scancode & 0x7F
         } else {
@@ -237,10 +280,12 @@ impl<'a> Machine<'a> {
 
     /// Update the emulated RTC from a Unix timestamp.
     pub fn set_time(&mut self, epoch_seconds: i64) -> bool {
+        let _selected = self.context.enter();
         unsafe { ffi::vxt_core_set_time(epoch_seconds) }
     }
 
     pub fn mount_disk(&mut self, drive: u8, file: File) -> Result<(), Error> {
+        let _selected = self.context.enter();
         let handle = Box::into_raw(Box::new(file)) as *mut c_void;
         let mounted = unsafe { ffi::vxt_core_mount_disk(drive as c_int, handle) };
         if mounted {
@@ -262,26 +307,32 @@ impl<'a> Machine<'a> {
     }
 
     pub fn unmount_disk(&mut self, drive: u8) -> bool {
+        let _selected = self.context.enter();
         unsafe { ffi::vxt_core_unmount_disk(drive as c_int) }
     }
 
     pub fn read_memory(&self, address: u32) -> u8 {
+        let _selected = self.context.enter();
         unsafe { ffi::vxt_core_read_memory(address) }
     }
 
     pub fn write_memory(&mut self, address: u32, value: u8) {
+        let _selected = self.context.enter();
         unsafe { ffi::vxt_core_write_memory(address, value) }
     }
 
     pub fn registers(&mut self) -> &mut Registers {
+        let _selected = self.context.enter();
         unsafe { &mut *ffi::vxt_core_registers() }
     }
 
     pub fn audio_sample(&mut self) -> i16 {
+        let _selected = self.context.enter();
         unsafe { ffi::vxt_core_generate_audio_sample() }
     }
 
     pub fn configure(&mut self, section: &str, key: &str, value: &str) -> Result<bool, Error> {
+        let _selected = self.context.enter();
         let section = CString::new(section)?;
         let key = CString::new(key)?;
         let value = CString::new(value)?;
@@ -295,8 +346,51 @@ impl<'a> Machine<'a> {
     }
 }
 
+impl Machine<'_> {
+    /// Select this machine for raw peripheral/FFI operations, restoring the prior
+    /// context on return or unwind. Raw operations remain unsafe as usual.
+    pub fn with_context<R>(&mut self, operation: impl FnOnce() -> R) -> R {
+        let _selected = self.context.enter();
+        operation()
+    }
+    /// Allocate zeroed, aligned storage owned by this machine's peripheral arena.
+    /// # Safety
+    /// The caller must initialize a valid peripheral before registering it and
+    /// must not retain the pointer past this machine's destruction.
+    pub unsafe fn allocate_peripheral(&mut self, size: usize) -> *mut c_void {
+        self.with_context(|| ffi::vxt_allocate_peripheral(size))
+    }
+    /// # Safety
+    /// The peripheral and optional name must remain valid until this machine is
+    /// destroyed. Callbacks must follow the core's peripheral ABI.
+    pub unsafe fn register_peripheral(
+        &mut self,
+        peripheral: *mut ffi::Peripheral,
+        name: *const std::ffi::c_char,
+    ) -> i32 {
+        self.with_context(|| ffi::vxt_register_peripheral(peripheral, name))
+    }
+    /// # Safety
+    /// The peripheral must have been registered on this machine.
+    pub unsafe fn register_io_range(
+        &mut self,
+        peripheral: *mut ffi::Peripheral,
+        start: u16,
+        end: u16,
+    ) {
+        self.with_context(|| ffi::vxt_register_io_range(peripheral, start, end));
+    }
+    pub fn read_port(&mut self, port: u16) -> u8 {
+        self.with_context(|| unsafe { ffi::vxt_bus_io_in(port) })
+    }
+    pub fn write_port(&mut self, port: u16, value: u8) {
+        self.with_context(|| unsafe { ffi::vxt_bus_io_out(port, value) });
+    }
+}
+
 impl Drop for Machine<'_> {
     fn drop(&mut self) {
+        let _selected = self.context.enter();
         unsafe {
             ffi::vxt_core_destroy();
         }
@@ -387,6 +481,64 @@ unsafe extern "C" fn flush_file(handle: *mut c_void, _userdata: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn machines_interleave_memory_registers_video_reset_and_destruction() {
+        let mut first_pixels = vec![0; MAX_PIXELS];
+        let mut second_pixels = vec![0; MAX_PIXELS];
+        let mut first = Machine::new(Config::new(&mut first_pixels)).unwrap();
+        let mut second = Machine::new(Config::new(&mut second_pixels).video(Video::Hgc)).unwrap();
+        first.write_memory(0x500, 0x12);
+        second.write_memory(0x500, 0x34);
+        first.registers().ax = 0x1234;
+        second.registers().ax = 0xabcd;
+        assert_eq!(first.read_memory(0x500), 0x12);
+        assert_eq!(second.read_memory(0x500), 0x34);
+        assert_eq!(first.registers().ax, 0x1234);
+        assert_eq!(second.registers().ax, 0xabcd);
+        assert_eq!(first.framebuffer().1, 640);
+        assert_eq!(second.framebuffer().1, 720);
+        first.with_context(|| {
+            second.write_memory(0x500, 0x56);
+            assert_eq!(unsafe { ffi::vxt_core_read_memory(0x500) }, 0x12);
+        });
+        assert!(first.reset());
+        assert_eq!(second.registers().ax, 0xabcd);
+        assert_eq!(second.read_memory(0x500), 0x56);
+        drop(first);
+        assert!(second.run_cycles(1000).cycles >= 1000);
+        assert_eq!(second.read_memory(0x500), 0x56);
+    }
+
+    #[test]
+    fn independently_owned_machines_run_on_parallel_threads() {
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|id| {
+                let barrier = barrier.clone();
+                std::thread::Builder::new()
+                    .stack_size(256 * 1024)
+                    .spawn(move || {
+                        let mut pixels = vec![0; MAX_PIXELS];
+                        let mut machine = Machine::new(Config::new(&mut pixels)).unwrap();
+                        machine.write_memory(0x7000, 0xeb); // JMP $: execute without BIOS clearing test RAM.
+                        machine.write_memory(0x7001, 0xfe);
+                        machine.registers().cs = 0;
+                        machine.registers().ip = 0x7000;
+                        barrier.wait();
+                        for round in 0..100 {
+                            machine.write_memory(0x500, id);
+                            machine.run_cycles(100);
+                            assert_eq!(machine.read_memory(0x500), id, "round {round}");
+                        }
+                    })
+                    .unwrap()
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+    }
 
     #[test]
     fn creates_and_runs_a_machine_in_a_caller_buffer() {
